@@ -6,15 +6,15 @@ version 62, October 2026), domains **M** (business support) and **K** (services 
 It combines hybrid retrieval (BM25 + dense + reranker), a tool-using agent, validated structured
 outputs and full tracking of tokens, cost and latency.
 
-## Quick start
+## Quick start — tester en 3 commandes
 
 The cleaned corpus (`data/processed/`) and the search index (`data/index/embeddings.npy`) are
-already in the repository, so nothing needs to be built. You only need [uv](https://docs.astral.sh/uv/)
-and an OpenRouter key.
+already in the repository, so nothing needs to be built. You need [uv](https://docs.astral.sh/uv/) and
+either [Ollama](https://ollama.com) (local, no key) or an API key (OpenRouter, OpenAI or Anthropic).
 
 ```bash
 uv sync                                   # install dependencies (first time: a few minutes)
-cp .env.example .env                      # (Windows: copy .env.example .env) then put your key in .env
+cp .env.example .env                      # (Windows: copy .env.example .env) then add a key, or keep it as is for local only
 uv run streamlit run app.py               # opens the web UI on http://localhost:8501
 ```
 
@@ -36,12 +36,17 @@ uv run python -m rag.data                 # download + clean + chunk (≈1 min)
 uv run python -m rag.retriever            # rebuild the embedding index (2–5 min on CPU)
 ```
 
-Local model (required by the project rules):
+Local models (required by the project rules; used automatically when no API key is set):
 
 ```bash
-ollama pull qwen2.5:7b                    # or qwen2.5:3b on a laptop with 8 GB RAM
+ollama pull qwen2.5:7b                    # assistant (or qwen2.5:3b on a laptop with 8 GB RAM)
+ollama pull llama3.1:8b                   # local judge, another model family
 uv run python eval/run_eval.py --questions eval/golden.jsonl --out eval/runs/ollama --backend ollama
 ```
+
+Note for VS Code users: the Python extension copies `.env` into each terminal when it opens. After
+editing `.env`, open a new terminal, otherwise the old values win. The scripts print where each key
+comes from (`.env` or the terminal).
 
 ## Models (exact names)
 
@@ -121,19 +126,19 @@ Metrics written by `eval/run_eval.py` (`results.jsonl`, `summary.json`, `summary
   `supported_by_sources` (groundedness);
 - citation precision; abstention on no-answer questions; latency mean/p95; tokens; tool calls; cost.
 
-Without an `OPENROUTER_API_KEY`, the assistant runs on Ollama, and so does the judge (`llama3.1:8b`,
+Without any API key, the assistant runs on Ollama, and so does the judge (`llama3.1:8b`,
 another family than the default assistant `qwen2.5:7b`). If the judge model is not installed, the
 judge is skipped and every other metric is still computed. `uv run python eval/run_eval.py --questions
 eval/golden.jsonl --out eval/` therefore always runs on a laptop, with no key.
 
-The judge can be chosen: `--judge-backend ollama|openrouter --judge-model <name>`. The script warns
+The judge can be chosen: `--judge-backend openrouter|openai|anthropic|ollama --judge-model <name>`. The script warns
 if the judge and the assistant are from the same family. Is a local judge trustworthy? Re-score the
 same answers with both judges and measure how often they agree:
 
 ```bash
 ollama pull llama3.1:8b
-uv run python eval/run_eval.py --rejudge eval/runs/v3_openrouter/results.jsonl --out eval/runs/v3_openrouter_judge_local --judge-backend ollama
-uv run python eval/judge_agreement.py eval/runs/v3_openrouter_judge2/results.jsonl eval/runs/v3_openrouter_judge_local/results.jsonl
+uv run python eval/run_eval.py --rejudge eval/results.jsonl --out eval/runs/final_judge_local --judge-backend ollama
+uv run python eval/judge_agreement.py eval/results.jsonl eval/runs/final_judge_local/results.jsonl
 ```
 
 ### Held-out results (v3 frozen)
@@ -152,7 +157,8 @@ the embeddings link the slang word to the job title. It is left as it is: fixing
 ### Final results (v3 frozen, judge = `gpt-4o-mini` with verdict + groundedness)
 
 `eval/results.jsonl` is the final run of the official command
-(`uv run python eval/run_eval.py --questions eval/golden.jsonl --out eval/`).
+(`uv run python eval/run_eval.py --questions eval/golden.jsonl --out eval/`), made on 1 December on
+a MacBook Air (Apple Silicon), assistant through OpenRouter. All latencies in this table come from that laptop.
 
 | Set | Assistant | yes | score (yes=1, partially=0.5) | grounded | citation precision | latency mean / p95 | cost |
 |---|---|---|---|---|---|---|---|
@@ -178,16 +184,30 @@ How to read it:
   found no relevant sheet, yet the verdict is "yes") and h015 (job-market forecast, "no" for both models)
   should be read before the defence.
 
-### Retrieval ablation (measured, 34 questions with gold docs, k = 5 chunks)
+### Retrieval ablation (measured on the MacBook Air, 34 questions with gold docs, k = 5 chunks)
 
-| Retriever | recall@5 | hit@5 | MRR | latency / query |
-|---|---|---|---|---|
-| BM25 only | 0.915 | 0.971 | 0.696 | 0.005 s |
-| Dense only (e5-small) | 0.915 | 0.971 | 0.941 | 0.25 s |
-| Hybrid (RRF) | 0.923 | 1.000 | 0.868 | 0.25 s |
-| **Hybrid + rerank** | **0.934** | **1.000** | **0.951** | 3.7 s (CPU) |
+| Retriever | recall@5 | hit@5 | MRR | nDCG@5 | latency / query (median) |
+|---|---|---|---|---|---|
+| BM25 only | 0.920 | 0.971 | 0.718 | 0.753 | 0.002 s |
+| Dense only (e5-small) | 0.911 | 0.971 | 0.941 | 0.907 | 0.011 s |
+| Hybrid (RRF) | 0.918 | 1.000 | 0.868 | 0.857 | 0.009 s |
+| **Hybrid + rerank** | **0.939** | **1.000** | **0.951** | **0.925** | **0.25 s** |
 
-Reproduce: `uv run python eval/run_eval.py --questions eval/golden.jsonl --out eval/runs/retrieval_bm25 --mode bm25 --retrieval-only`
+Measured on the same laptop as the end-to-end runs (MacBook Air, Apple Silicon), on the final golden
+set. Latency is the median per query without the first query of each run, which also loads the
+models (5–10 s, cold start). The reranker is the slowest retrieval step but stays small next to the
+LLM call: a full answer takes 3.4 s on average.
+
+An earlier version of this table was measured on 25 November in our development container (Linux,
+2 CPUs, no GPU), before the golden set was corrected. Two differences, both explained:
+- **Recall / MRR:** only one question differs, q033, whose gold list was corrected in v2 (2 → 3 job
+  sheets, see the v2 review). Every other question gets exactly the same retrieval results on both
+  machines: retrieval quality does not depend on the machine.
+- **Latency:** the reranker took 3.2 s per query on the container's 2 CPUs, against 0.25 s on the
+  MacBook Air (about 13× faster). Reranking cost is highly hardware-dependent.
+
+Reproduce (on any machine: quality numbers are identical for the same golden set, latencies are those of the machine):
+`uv run python eval/run_eval.py --questions eval/golden.jsonl --out eval/runs/retrieval_bm25 --mode bm25 --retrieval-only`
 (and `dense`, `hybrid`, `hybrid_rerank`).
 
 ### Answer quality — run v1 (OpenRouter, mistral-small-3.2, judge gpt-4o-mini)
@@ -248,8 +268,29 @@ This is why we also report a human-reviewed score.
 |---|---|---|---|---|---|---|---|
 | v1 | 0.725 | **0.825** (33/40) | 1/4 | 0.30 | 0.77 | $0.011 | 6.1 / 14.1 s |
 | v2 | 0.825 | **0.800** (32/40) | 3/4 | 0.35 | 0.95 | $0.012 | 5.0 / 13.1 s |
-| **v3 (final)** | 0.850 | **0.850** (34/40) | 3/4 | 0.25 | 0.98 | $0.011 | 4.6 / 9.8 s |
-| v3, Ollama qwen2.5:7b (local, MacBook Air) | 0.750 | **0.775** (31/40) | 1/4 | 0.08 | 0.92 | $0 | 10.4 / 23.8 s |
+| **v3 (final)**, run of 29 Nov | 0.850 | **0.850** (34/40) | 3/4 | 0.25 | 0.98 | $0.011 | 4.6 / 9.8 s |
+| v3, Ollama qwen2.5:7b (local), run of 29 Nov | 0.750 | **0.775** (31/40) | 1/4 | 0.08 | 0.92 | $0 | 10.4 / 23.8 s |
+
+This table uses the **first judge** (yes/no only), on runs v1–v3 made on 29 November on the MacBook Air.
+The numbers in "Final results" above come from **another run of the same v3 code** (1 December), scored
+by the **second judge** (yes / partially / no). The two are not directly comparable:
+
+| | run of 29 Nov (`runs/v3_openrouter`) | run of 1 Dec (`eval/results.jsonl`) |
+|---|---|---|
+| Judge | yes / no | yes / partially / no + groundedness |
+| Share of "yes" | 0.850 | 0.775 (score 0.887 with partially = 0.5) |
+| Human-reviewed | 34/40 | not reviewed |
+| Latency mean / median / p95 | 4.6 / 3.7 / 9.8 s | 3.4 / — / 6.3 s |
+
+- **0.85 vs 0.775:** same code, same retrieval; the second judge can say "partially", and it does so for
+  9 of the 40 answers of the 1 December run (incomplete lists, missing diploma), a grade the first judge
+  did not have. A share of "yes" from one judge cannot be compared with a share of "yes" from the other.
+- **4.6 s vs 3.4 s:** same laptop, same model, same amount of work (0.25 tool calls per question
+  and about 2,800 input tokens per question in both runs).
+  The difference is the latency of the OpenRouter API, which varies from day to day (provider routing,
+  load). The median of the first run (3.7 s) was already close to 3.4 s; a few slow API calls raise the mean.
+- **The answers themselves can change between two runs**, even at temperature 0: API models are not
+  strictly deterministic. This is another reason not to over-interpret differences of 1–2 answers.
 
 v3 changes (from the v2 review): `search_jobs` now tells the model that its results are only the
 closest matches. The prompt forbids answering with another job's sheet when the asked job is absent.
@@ -322,9 +363,10 @@ Remaining errors after human review (6/40):
 
 **Why we stop tuning here.** Every version was tuned by reading failures on the same 40 questions:
 that is fitting the test set. Each prompt fix also created a new error elsewhere (v2: over-refusal,
-v3: q038). We freeze v3 as the final system and report its remaining errors as they are. Next steps would
-be a held-out question set, a stronger judge, and code-level guards instead of prompt rules (e.g.
-resolve job names to ROME codes with `search_jobs` before `compare_skills`).
+v3: q038). We freeze v3 as the final system, report its remaining errors as they are, and measure it
+once on a held-out set (see "Final results"). Next steps would be a larger held-out set written by
+other people, a stronger judge, and code-level guards instead of prompt rules (e.g. resolve job names
+to ROME codes with `search_jobs` before `compare_skills`).
 
 Caveat: with 40 questions, one answer is 2.5 points, and two runs of the same version can differ by
 1–2 answers. Differences of less than ~5 points are not significant.
@@ -336,9 +378,12 @@ Caveat: with 40 questions, one answer is 2.5 points, and two runs of the same ve
   Greffier, Pentesteur...). We widened the gold lists. Lesson: open questions need wide gold sets.
 - **BM25 confuses close jobs** (Notaire vs Clerc de notaire, Psychologue vs Psychologue scolaire):
   correct doc in top-5 but low MRR. Dense + reranking fix the ranking.
-- **Reranking costs 3–4 s per question on CPU**, for +0.08 MRR over hybrid. That is acceptable for a chat, but too slow for batch use.
+- **Reranking is the slowest retrieval step and depends a lot on the hardware**: 0.25 s per question
+  on a MacBook Air, 3.2 s on a small server with 2 CPUs and no GPU, for +0.08 MRR over hybrid without
+  reranking. On a CPU-only server, it would be the first thing to optimise (fewer candidates, smaller model).
 - **Easy golden set**: most questions name the job, so retrieval is near-perfect. Real users
-  describe themselves vaguely ("j'aime aider les gens"), so this benchmark is too optimistic.
+  describe themselves vaguely or use slang. The held-out set confirms it: MRR drops from 0.95 to 0.81,
+  and "maton" (slang for prison guard) finds no relevant sheet.
 - **Coverage**: only domains M and K. 24% of mobilities point to jobs outside the corpus (for example
   aide-soignant, domain J); the agent can name them but cannot describe them.
 - **No salaries, no job-market data** in ROME: the assistant must refuse such questions, otherwise it
@@ -353,14 +398,15 @@ Caveat: with 40 questions, one answer is 2.5 points, and two runs of the same ve
 rag/config.py      paths, models, settings
 rag/data.py        download, cleaning, chunking
 rag/retriever.py   BM25, dense, RRF, reranker, index building
-rag/llm.py         OpenRouter/Ollama client + usage tracking
+rag/llm.py         one client for OpenRouter / OpenAI / Anthropic / Ollama + usage tracking
 rag/tools.py       agent tools + their JSON schemas
 rag/agent.py       RAG + agent loop + Pydantic validation + citation check
 eval/golden.jsonl  40 questions (dev set)
 eval/heldout.jsonl 16 questions (held-out set, never used for tuning)
 eval/run_eval.py   evaluation script
 eval/judge_agreement.py  agreement between two judges
-app.py             Streamlit UI
+app.py             Streamlit chat UI (.streamlit/config.toml)
+.github/workflows  CI: compile (Python 3.10 and 3.13), no-secret check, rebuild, smoke test, retrieval eval
 tests/smoke_test.py offline end-to-end test
 DATA_CARD.md       dataset documentation
 ```
